@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AMLBot — Trust Wallet Screening</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 64 64%27%3E%3Crect width=%2764%27 height=%2764%27 rx=%2716%27 fill=%2709172f%27/%3E%3Cpath d=%27M32 10l17 10v12c0 11-7.7 18-17 22C22.7 50 15 43 15 32V20l17-10z%27 fill=%27257cff%27/%3E%3Cpath d=%27M25 31l5 5 10-11%27 stroke=%27white%27 stroke-width=%274%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27 fill=%27none%27/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"/>
+  <link rel="stylesheet" href="css/check.css?v=20260318" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-row">
+      <a class="brand" href="index.html"><i class="fa-solid fa-shield-halved"></i><span>AMLBot</span></a>
+      <nav class="nav-links">
+        <a class="active" href="check.html">Screening</a>
+        <a href="pricing.html">Pricing</a>
+        <a href="about.html">Methodology</a>
+      </nav>
+      <a id="openInTrustWallet" class="nav-cta" href="#">Open in Trust Wallet</a>
+    </div>
+  </header>
+
+  <main class="container page-shell">
+    <section class="hero-panel">
+      <div>
+        <p class="eyebrow">Trust Wallet • TRON Mainnet</p>
+        <h1>Run a Trust Wallet screening in one operational dashboard.</h1>
+        <p>
+          Connect Trust Wallet or paste any TRON address to inspect public on-chain signals,
+          check operational readiness and prepare an analyst case for full AML enrichment.
+        </p>
+      </div>
+      <div class="hero-actions">
+        <button id="connectWalletBtn" class="btn btn-primary" type="button">
+          <i class="fa-solid fa-wallet"></i>
+          <span>Connect Trust Wallet</span>
+        </button>
+        <button id="useConnectedBtn" class="btn btn-secondary" type="button" disabled>
+          <i class="fa-solid fa-bolt"></i>
+          <span>Use connected address</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="screening-grid">
+      <article class="panel panel-form">
+        <div class="panel-head">
+          <h2>Screening input</h2>
+          <p>Paste a TRON address or connect with Trust Wallet.</p>
+        </div>
+
+        <form id="screeningForm" class="screening-form">
+          <label for="addressInput">TRON address</label>
+          <div class="input-row">
+            <input id="addressInput" type="text" autocomplete="off" placeholder="T..." />
+            <button class="btn btn-primary" type="submit">Analyze</button>
+          </div>
+          <p class="hint">Supported: TRON mainnet addresses in Base58 format.</p>
+        </form>
+
+        <div class="session-box">
+          <span class="session-label">Session status</span>
+          <strong id="sessionStatus">No wallet connected</strong>
+          <p id="sessionHint">Use WalletConnect-compatible Trust Wallet flow for mobile screening.</p>
+        </div>
+      </article>
+
+      <article class="panel panel-notes">
+        <div class="panel-head">
+          <h2>What this screening does</h2>
+          <p>Front-end public-chain review for TRON operations.</p>
+        </div>
+        <ul class="notes-list">
+          <li><i class="fa-solid fa-check"></i> Pulls TRX and USDT balances.</li>
+          <li><i class="fa-solid fa-check"></i> Checks account activation and resources.</li>
+          <li><i class="fa-solid fa-check"></i> Generates a review-oriented public-chain summary.</li>
+          <li><i class="fa-solid fa-circle-info"></i> Full sanctions/exposure AML must remain server-side.</li>
+        </ul>
+      </article>
+    </section>
+
+    <section id="result" class="result-card hidden">
+      <div class="result-header">
+        <div>
+          <p class="eyebrow">Screening result</p>
+          <h2 id="resultTitle">Address review summary</h2>
+        </div>
+        <div class="risk-pill" id="riskBadge">Pending</div>
+      </div>
+
+      <div class="stats-grid">
+        <article class="stat-card">
+          <span>Address</span>
+          <strong id="resultAddress">—</strong>
+        </article>
+        <article class="stat-card">
+          <span>TRX balance</span>
+          <strong id="trxBal">0.00 TRX</strong>
+        </article>
+        <article class="stat-card">
+          <span>USDT balance</span>
+          <strong id="usdtBal">0.00 USDT</strong>
+        </article>
+        <article class="stat-card">
+          <span>Activation</span>
+          <strong id="activationStatus">Unknown</strong>
+        </article>
+      </div>
+
+      <div class="detail-grid">
+        <article class="detail-card">
+          <h3>Operational readiness</h3>
+          <ul id="resourceList" class="detail-list"></ul>
+        </article>
+        <article class="detail-card">
+          <h3>Review flags</h3>
+          <ul id="flagsList" class="detail-list"></ul>
+        </article>
+        <article class="detail-card wide">
+          <h3>Analyst note</h3>
+          <p id="analystNote" class="analyst-note">—</p>
+          <div class="meta-row">
+            <span>Checked at</span>
+            <strong id="checkedAt">—</strong>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/tronweb@5.3.2/dist/TronWeb.min.js"></script>
+  <script type="module" src="js/check.js?v=20260318"></script>
+</body>
+</html>

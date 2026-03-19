@@ -1,0 +1,17 @@
+{
+  "name": "amlbot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AMLBot — проверка кошельков Trust Wallet и TronLink",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "vite": "^5.4.0"
+  }
+}
