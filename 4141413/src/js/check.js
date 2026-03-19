@@ -1,9 +1,12 @@
+import QRCode from 'qrcode';
+
 const WC_PROJECT_ID = 'd25e40ff116d1b959932c04dfe3b51c5';
 const TRON_FULL_HOST = 'https://api.trongrid.io';
 const WALLETCONNECT_INDEXED_DB_NAMES = ['WALLET_CONNECT_V2_INDEXED_DB', 'walletconnect', 'keyvaluestorage'];
+const WALLETCONNECT_STORAGE_PREFIXES = ['wc@2', 'walletconnect'];
 const TRON_API_KEY = '';
 const USDT_TRON = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
-const CONNECT_TIMEOUT_MS = 45000;
+const CONNECT_TIMEOUT_MS = 45_000;
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
 
 const metadata = {
@@ -27,10 +30,12 @@ const USDT_MIN_ABI = [
 const state = {
   connectedWallet: null,
   connectedAddress: '',
-  connectedChainId: 'tron:0x2b6653dc'
+  connectedChainId: 'tron:0x2b6653dc',
+  walletEventsUnsubscribe: []
 };
 
 let walletConnectAdapterModulePromise;
+let qrModal;
 
 function debugLog(scope, message, details) {
   const timestamp = new Date().toISOString();
@@ -44,6 +49,10 @@ function debugLog(scope, message, details) {
 function shorten(value, left = 6, right = 6) {
   if (!value || value.length < left + right + 3) return value;
   return `${value.slice(0, left)}...${value.slice(-right)}`;
+}
+
+function isMobileBrowser() {
+  return /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent || '');
 }
 
 function formatDateTime(value) {
@@ -89,10 +98,8 @@ async function withRetry(task, attempts = 3, delayMs = 400, label = 'rpc_call') 
 }
 
 async function ensureBufferPolyfill() {
-  debugLog('ensureBufferPolyfill', 'Checking Buffer/process polyfills');
-
   if (typeof globalThis.Buffer === 'undefined') {
-    const { Buffer } = await import('https://esm.sh/buffer@6.0.3');
+    const { Buffer } = await import('buffer');
     globalThis.Buffer = Buffer;
   }
 
@@ -103,27 +110,17 @@ async function ensureBufferPolyfill() {
 
 async function ensureTronWalletConnectAdapter() {
   if (!walletConnectAdapterModulePromise) {
-    debugLog('ensureTronWalletConnectAdapter', 'Loading official TRON WalletConnect adapter');
-    walletConnectAdapterModulePromise = import('https://esm.sh/@tronweb3/walletconnect-tron@4.0.2');
+    debugLog('ensureTronWalletConnectAdapter', 'Loading @tronweb3/walletconnect-tron module');
+    walletConnectAdapterModulePromise = import('@tronweb3/walletconnect-tron');
   }
 
   return walletConnectAdapterModulePromise;
 }
 
 function createTronWeb(address) {
-  debugLog('createTronWeb', 'Creating TronWeb client', {
-    host: TRON_FULL_HOST,
-    hasApiKey: Boolean(TRON_API_KEY),
-    address: address ? shorten(address) : null
-  });
-
   const headers = TRON_API_KEY ? { 'TRON-PRO-API-KEY': TRON_API_KEY } : undefined;
   const tronWeb = new window.TronWeb({ fullHost: TRON_FULL_HOST, headers });
-
-  if (address) {
-    tronWeb.setAddress(address);
-  }
-
+  if (address) tronWeb.setAddress(address);
   return tronWeb;
 }
 
@@ -135,8 +132,182 @@ function getOpenInTrustWalletUrl() {
   return `https://link.trustwallet.com/open_url?coin_id=195&url=${encodeURIComponent(window.location.href)}`;
 }
 
+function buildTrustWalletLinks(walletConnectUri) {
+  const encoded = encodeURIComponent(walletConnectUri);
+  return {
+    universal: `https://link.trustwallet.com/wc?uri=${encoded}`,
+    scheme: `trust://wc?uri=${encoded}`
+  };
+}
+
+function ensureQrModal() {
+  if (qrModal) return qrModal;
+
+  const root = document.createElement('div');
+  root.id = 'walletQrModal';
+  root.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.78);display:none;align-items:center;justify-content:center;z-index:9999;padding:16px;';
+
+  root.innerHTML = `
+    <div style="width:min(420px,100%);background:#0f1728;color:#fff;border-radius:16px;padding:20px;box-shadow:0 20px 60px rgba(0,0,0,.4);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <h3 style="margin:0;font-size:20px;">Connect Trust Wallet</h3>
+        <button id="walletQrClose" type="button" style="border:none;background:transparent;color:#fff;font-size:22px;cursor:pointer;">×</button>
+      </div>
+      <p id="walletQrHint" style="opacity:.84;margin:10px 0 14px;">Scan QR in Trust Wallet или откройте приложение кнопкой ниже.</p>
+      <div style="background:#fff;border-radius:12px;padding:12px;display:flex;justify-content:center;">
+        <canvas id="walletQrCanvas" width="256" height="256"></canvas>
+      </div>
+      <div style="display:grid;gap:10px;margin-top:14px;">
+        <a id="walletOpenAppBtn" href="#" target="_blank" rel="noopener" style="display:block;text-align:center;text-decoration:none;background:#257cff;color:#fff;font-weight:600;padding:10px 12px;border-radius:10px;">Open Trust Wallet</a>
+        <button id="walletCopyUriBtn" type="button" style="border:1px solid #305286;background:#16223a;color:#d9e7ff;font-weight:600;padding:10px 12px;border-radius:10px;cursor:pointer;">Copy WalletConnect URI</button>
+      </div>
+    </div>`;
+
+  document.body.appendChild(root);
+
+  const closeBtn = root.querySelector('#walletQrClose');
+  closeBtn?.addEventListener('click', () => {
+    root.style.display = 'none';
+  });
+
+  root.addEventListener('click', (event) => {
+    if (event.target === root) root.style.display = 'none';
+  });
+
+  qrModal = {
+    root,
+    hint: root.querySelector('#walletQrHint'),
+    canvas: root.querySelector('#walletQrCanvas'),
+    openBtn: root.querySelector('#walletOpenAppBtn'),
+    copyBtn: root.querySelector('#walletCopyUriBtn')
+  };
+
+  return qrModal;
+}
+
+async function showWalletConnectQr(uri) {
+  const modal = ensureQrModal();
+  const links = buildTrustWalletLinks(uri);
+  modal.root.style.display = 'flex';
+  modal.openBtn.href = links.universal;
+  modal.hint.textContent = isMobileBrowser()
+    ? 'Нажмите Open Trust Wallet, затем подтвердите подключение в приложении.'
+    : 'Сканируйте QR-код в Trust Wallet: Settings → WalletConnect → New Connection.';
+
+  await QRCode.toCanvas(modal.canvas, uri, {
+    width: 256,
+    margin: 1,
+    color: {
+      dark: '#0f1728',
+      light: '#ffffff'
+    }
+  });
+
+  modal.copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(uri);
+      modal.copyBtn.textContent = 'URI copied';
+      setTimeout(() => {
+        modal.copyBtn.textContent = 'Copy WalletConnect URI';
+      }, 1700);
+    } catch (error) {
+      debugLog('showWalletConnectQr', 'Clipboard write failed', { message: error?.message || String(error) });
+    }
+  };
+
+  if (isMobileBrowser()) {
+    window.open(links.universal, '_blank', 'noopener');
+    setTimeout(() => {
+      window.location.href = links.scheme;
+    }, 240);
+  }
+}
+
+function hideWalletConnectQr() {
+  if (qrModal) qrModal.root.style.display = 'none';
+}
+
+function disposeWalletListeners() {
+  for (const unsub of state.walletEventsUnsubscribe) {
+    try {
+      unsub();
+    } catch (error) {
+      debugLog('disposeWalletListeners', 'Failed to unsubscribe wallet event', { message: error?.message || String(error) });
+    }
+  }
+  state.walletEventsUnsubscribe = [];
+}
+
+function registerWalletListeners(wallet) {
+  disposeWalletListeners();
+  const unsubAccounts = wallet.on('accountsChanged', (accounts) => {
+    const nextAddress = accounts?.[0] || '';
+    debugLog('wallet.accountsChanged', 'Account changed', { nextAddress: shorten(nextAddress) });
+    state.connectedAddress = validateTronAddress(nextAddress) ? nextAddress : '';
+    setSessionState();
+  });
+
+  const unsubDisconnect = wallet.on('disconnect', () => {
+    debugLog('wallet.disconnect', 'Wallet disconnected by peer');
+    state.connectedAddress = '';
+    state.connectedWallet = null;
+    setSessionState();
+  });
+
+  state.walletEventsUnsubscribe = [unsubAccounts, unsubDisconnect].filter(Boolean);
+}
+
+async function clearWalletConnectIndexedDb() {
+  if (!('indexedDB' in window)) return;
+  await Promise.all(WALLETCONNECT_INDEXED_DB_NAMES.map((databaseName) => new Promise((resolve) => {
+    try {
+      const request = window.indexedDB.deleteDatabase(databaseName);
+      request.onsuccess = request.onerror = request.onblocked = () => resolve();
+    } catch {
+      resolve();
+    }
+  })));
+}
+
+function clearWalletConnectStorage(storage) {
+  if (!storage) return;
+  const keys = [];
+  for (let i = 0; i < storage.length; i += 1) {
+    const key = storage.key(i);
+    if (key) keys.push(key);
+  }
+
+  for (const key of keys) {
+    if (WALLETCONNECT_STORAGE_PREFIXES.some((prefix) => key.toLowerCase().startsWith(prefix))) {
+      storage.removeItem(key);
+    }
+  }
+}
+
+async function resetWalletConnectState(reason = 'unknown') {
+  debugLog('resetWalletConnectState', 'Resetting cached WalletConnect state', { reason });
+
+  if (state.connectedWallet) {
+    try {
+      await state.connectedWallet.disconnect();
+    } catch (error) {
+      debugLog('resetWalletConnectState', 'disconnect skipped', { message: error?.message || String(error) });
+    }
+  }
+
+  disposeWalletListeners();
+  state.connectedWallet = null;
+  state.connectedAddress = '';
+
+  clearWalletConnectStorage(window.localStorage);
+  clearWalletConnectStorage(window.sessionStorage);
+  await clearWalletConnectIndexedDb();
+  hideWalletConnectQr();
+  setSessionState();
+}
+
 async function connectTrustWalletTron() {
-  debugLog('connectTrustWalletTron', 'Starting Trust Wallet adapter flow');
+  debugLog('connectTrustWalletTron', 'Starting WalletConnect flow');
   await ensureBufferPolyfill();
 
   const { WalletConnectWallet, WalletConnectChainID } = await ensureTronWalletConnectAdapter();
@@ -150,76 +321,40 @@ async function connectTrustWalletTron() {
     themeMode: 'dark'
   });
 
-  const connectResult = await Promise.race([
-    wallet.connect({
-      onUri: (uri) => {
-        debugLog('connectTrustWalletTron', 'WalletConnect URI generated', {
-          uriPreview: `${String(uri).slice(0, 24)}...`
-        });
-      }
-    }),
-    new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('Истёк таймаут подключения к Trust Wallet (45 сек)')), CONNECT_TIMEOUT_MS);
-    })
-  ]);
+  let connectTimer;
+  try {
+    const connectPromise = wallet.connect({ onUri: showWalletConnectQr });
+    const timeoutPromise = new Promise((_, reject) => {
+      connectTimer = setTimeout(() => reject(new Error(`Истёк таймаут подключения к Trust Wallet (${CONNECT_TIMEOUT_MS / 1000} сек)`)), CONNECT_TIMEOUT_MS);
+    });
 
-  const address = connectResult?.address || connectResult?.accounts?.[0] || '';
+    const connectResult = await Promise.race([connectPromise, timeoutPromise]);
+    const address = connectResult?.address || connectResult?.accounts?.[0] || '';
 
-async function clearWalletConnectIndexedDb() {
-  if (!('indexedDB' in window)) {
-    debugLog('clearWalletConnectIndexedDb', 'indexedDB is not available in this browser');
-    return;
-  }
-
-  debugLog('clearWalletConnectIndexedDb', 'Removing WalletConnect indexedDB databases');
-
-  await Promise.all(WALLETCONNECT_INDEXED_DB_NAMES.map((databaseName) => new Promise((resolve) => {
-    try {
-      const request = window.indexedDB.deleteDatabase(databaseName);
-      request.onsuccess = () => {
-        debugLog('clearWalletConnectIndexedDb', 'Deleted indexedDB database', { databaseName });
-        resolve();
-      };
-      request.onerror = () => {
-        debugLog('clearWalletConnectIndexedDb', 'Failed to delete indexedDB database', {
-          databaseName,
-          message: request.error?.message || 'unknown_error'
-        });
-        resolve();
-      };
-      request.onblocked = () => {
-        debugLog('clearWalletConnectIndexedDb', 'indexedDB delete blocked', { databaseName });
-        resolve();
-      };
-    } catch (error) {
-      debugLog('clearWalletConnectIndexedDb', 'Exception while deleting indexedDB database', {
-        databaseName,
-        message: error?.message || String(error)
-      });
-      resolve();
+    if (!validateTronAddress(address)) {
+      throw new Error('Не удалось получить корректный TRON-адрес из Trust Wallet');
     }
-  })));
-}
 
-  await clearWalletConnectIndexedDb();
-  if (!validateTronAddress(address)) {
-    throw new Error('Не удалось получить корректный TRON-адрес из Trust Wallet');
+    hideWalletConnectQr();
+    state.connectedWallet = wallet;
+    state.connectedAddress = address;
+    registerWalletListeners(wallet);
+
+    debugLog('connectTrustWalletTron', 'Connected', { address: shorten(address) });
+    return { wallet, address, chainId: state.connectedChainId };
+  } catch (error) {
+    try {
+      await wallet.disconnect();
+    } catch {
+      // no-op
+    }
+    throw error;
+  } finally {
+    clearTimeout(connectTimer);
   }
-
-  state.connectedWallet = wallet;
-  state.connectedAddress = address;
-
-  debugLog('connectTrustWalletTron', 'Trust Wallet connected successfully', {
-    address: shorten(address),
-    chainId: state.connectedChainId
-  });
-
-  return { wallet, address, chainId: state.connectedChainId };
 }
 
 async function fetchWalletSnapshot(address) {
-  debugLog('fetchWalletSnapshot', 'Loading public-chain wallet snapshot', { address: shorten(address) });
-
   const tronWeb = createTronWeb(address);
   const usdtContract = await tronWeb.contract(USDT_MIN_ABI, USDT_TRON);
 
@@ -239,7 +374,7 @@ async function fetchWalletSnapshot(address) {
   const createTime = account?.create_time ? new Date(Number(account.create_time)) : null;
   const isActivated = Boolean(account?.address);
 
-  const snapshot = {
+  return {
     address,
     trx,
     usdt,
@@ -250,24 +385,9 @@ async function fetchWalletSnapshot(address) {
     isActivated,
     hasApiKey: Boolean(TRON_API_KEY)
   };
-
-  debugLog('fetchWalletSnapshot', 'Snapshot ready', {
-    address: shorten(address),
-    trx,
-    usdt,
-    bandwidth: snapshot.bandwidth,
-    freeEnergy,
-    isActivated
-  });
-
-  return snapshot;
 }
 
 function buildAssessment(snapshot) {
-  debugLog('buildAssessment', 'Building analyst-oriented screening summary', {
-    address: shorten(snapshot.address)
-  });
-
   const flags = [];
   let risk = 'low';
 
@@ -275,22 +395,18 @@ function buildAssessment(snapshot) {
     flags.push('Address is not activated on TRON mainnet.');
     risk = 'high';
   }
-
   if (snapshot.usdt > 0 && snapshot.trx < 5) {
     flags.push('USDT is present while TRX balance is low; operational transfers may fail without more TRX.');
     if (risk === 'low') risk = 'medium';
   }
-
   if (snapshot.bandwidth < 300) {
     flags.push('Low bandwidth detected; expect additional network friction for outgoing activity.');
     if (risk === 'low') risk = 'medium';
   }
-
   if (snapshot.activationDate && (Date.now() - snapshot.activationDate.getTime()) < 1000 * 60 * 60 * 24 * 7) {
     flags.push('Recently activated wallet; route for analyst review before approving high-value flows.');
     if (risk === 'low') risk = 'medium';
   }
-
   if (flags.length === 0) {
     flags.push('No immediate operational anomalies were found in the public TRON snapshot.');
   }
@@ -311,20 +427,10 @@ function buildAssessment(snapshot) {
       ? 'Public-chain signals suggest manual review before approving sensitive wallet activity. Continue with backend AML enrichment.'
       : 'Public-chain posture shows elevated operational risk. Escalate the case and do not rely on front-end signals alone.';
 
-  return {
-    risk,
-    flags,
-    resourceItems,
-    analystNote
-  };
+  return { risk, flags, resourceItems, analystNote };
 }
 
 function renderAssessment(snapshot, assessment) {
-  debugLog('renderAssessment', 'Rendering screening report', {
-    address: shorten(snapshot.address),
-    risk: assessment.risk
-  });
-
   const result = document.getElementById('result');
   const riskBadge = document.getElementById('riskBadge');
   const riskTitles = {
@@ -346,10 +452,8 @@ function renderAssessment(snapshot, assessment) {
   riskBadge.textContent = riskTitles[assessment.risk];
   riskBadge.className = `risk-pill ${assessment.risk}`;
 
-  const resourceList = document.getElementById('resourceList');
-  const flagsList = document.getElementById('flagsList');
-  resourceList.innerHTML = assessment.resourceItems.map((item) => `<li>${item}</li>`).join('');
-  flagsList.innerHTML = assessment.flags.map((item) => `<li>${item}</li>`).join('');
+  document.getElementById('resourceList').innerHTML = assessment.resourceItems.map((item) => `<li>${item}</li>`).join('');
+  document.getElementById('flagsList').innerHTML = assessment.flags.map((item) => `<li>${item}</li>`).join('');
 
   result.classList.remove('hidden');
   result.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -383,8 +487,7 @@ async function runScreening(address) {
 
 function attachTrustWalletLink() {
   const link = document.getElementById('openInTrustWallet');
-  if (!link) return;
-  link.href = getOpenInTrustWalletUrl();
+  if (link) link.href = getOpenInTrustWalletUrl();
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -397,6 +500,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   attachTrustWalletLink();
   setSessionState();
+  resetWalletConnectState('page_bootstrap').catch((error) => {
+    debugLog('DOMContentLoaded', 'Initial WalletConnect cleanup failed', { message: error?.message || String(error) });
+  });
 
   connectWalletBtn?.addEventListener('click', async () => {
     connectWalletBtn.disabled = true;
@@ -419,6 +525,7 @@ document.addEventListener('DOMContentLoaded', () => {
   useConnectedBtn?.addEventListener('click', async () => {
     if (!state.connectedAddress) return;
     addressInput.value = state.connectedAddress;
+
     try {
       await runScreening(state.connectedAddress);
     } catch (error) {
@@ -430,10 +537,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   screeningForm?.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const targetAddress = addressInput.value.trim();
-
     try {
-      await runScreening(targetAddress);
+      await runScreening(addressInput.value.trim());
     } catch (error) {
       const message = error?.message || String(error);
       debugLog('screeningForm', 'Manual screening failed', { message });
@@ -441,8 +546,3 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 });
-  resetWalletConnectState('page_bootstrap').catch((error) => {
-    debugLog('DOMContentLoaded', 'Initial WalletConnect cleanup failed', {
-      message: error?.message || String(error)
-    });
-  });
